@@ -1,0 +1,45 @@
+name: Publish verified 2.0.1 repair
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch upstream archive and reproduce verified bytes
+        run: |
+          set -euo pipefail
+          echo '4205c6df23b3fd0756c087f73165b218c43e878492e8bf1eaedda864e3803607  repair.py' | sha256sum -c -
+          python3 - <<'PY'
+          import json, urllib.request, hashlib
+          from pathlib import Path
+          import repair
+          api = 'https://api.github.com/repos/NativeCraftLauncherRust/NCLR/releases'
+          with urllib.request.urlopen(api + '?per_page=100') as response:
+              releases = json.load(response)
+          asset = next(a for r in releases for a in r['assets']
+                       if a['name'].lower() == 'nclr-v2.0.1-unsigned.ipa')
+          url = asset['browser_download_url']
+          print(url)
+          with urllib.request.urlopen(url) as response:
+              data = response.read(92845885)
+          # Only the verified prefix is needed; upstream may have a complete directory.
+          if hashlib.sha256(data).hexdigest() != repair.SOURCE:
+              raise SystemExit('Upstream bytes differ. Release stopped.')
+          Path('NCLR-V2.0.1-repaired-unsigned.ipa').write_bytes(repair.repair(data))
+          PY
+          sha256sum -c SHA256SUMS
+          unzip -tq NCLR-V2.0.1-repaired-unsigned.ipa
+      - name: Publish only the matched unsigned archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v2.0.1-repair.1 NCLR-V2.0.1-repaired-unsigned.ipa SHA256SUMS --target "$GITHUB_SHA" --title 'NCLR 2.0.1 非官方 IPA 目录修复版' --notes '仅修复特定副本的 ZIP 目录，未修改程序代码。请优先使用上游完整安装包，安装前备份世界。详情见 README 和 https://github.com/NativeCraftLauncherRust/NCLR/issues/74 。'
